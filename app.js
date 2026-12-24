@@ -46,13 +46,13 @@ function home() {
   adminToken = ''; $('#print').innerHTML = '';
   if (!device) return activate();
   show(`<img class="logo" src="logo.png" alt="الأنس"><div><div class="clock" id="clk"></div><div class="center muted" id="day"></div></div>
-  <div class="big"><button class="tile main" id="in">تسجيل الحضور والانصراف<small>بوجهك أو ببطاقتك</small></button>
+  <div class="big"><button class="tile main" id="in">تسجيل الحضور والانصراف<small>ببصمة الوجه</small></button>
   <button class="tile" id="st">كشفي الخاص<small>ساعاتي وأيامي</small></button></div>
   <div class="links"><button class="link" id="ex">موظف إضافي / خارجي</button><button class="link" id="ad">الإدارة</button></div>`, 0);
   const tick = () => { const d = new Date(); $('#clk').textContent = d.toLocaleTimeString('en-GB', { timeZone: 'Asia/Aden', hour12: false }); $('#day').textContent = d.toLocaleDateString('ar-u-nu-latn', { timeZone: 'Asia/Aden', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }); };
   tick(); clockTimer = setInterval(tick, 1000);
-  on('#in', () => faceScan(info => actions({ ticket: info.ticket }, info), () => scanner('امسح بطاقتك', punchScreen)));
-  on('#st', () => faceScan(info => statement({ ticket: info.ticket }), () => scanner('امسح بطاقتك لعرض كشفك', token => statement({ token }))));
+  on('#in', () => faceScan(info => actions({ ticket: info.ticket }, info)));
+  on('#st', () => faceScan(info => statement({ ticket: info.ticket })));
   on('#ex', temps);
   on('#ad', adminLogin);
 }
@@ -78,25 +78,6 @@ function snapshot() {
   c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
   return c.toDataURL('image/jpeg', .6);
 }
-async function scanner(text, then) {
-  show(`${back(text)}<div class="cam"><video playsinline muted></video></div><p class="center muted">ضع رمز البطاقة داخل الإطار</p>`);
-  wireBack();
-  const video = $('video'), mine = screen;
-  try { if (!await openCamera(video)) return; } catch { return toast('لم تُفتح الكاميرا. اسمح للمتصفح باستخدامها.'); }
-  const canvas = document.createElement('canvas'), g = canvas.getContext('2d', { willReadFrequently: true });
-  const loop = () => {
-    if (mine !== screen) return;
-    if (video.videoWidth) {
-      const w = 640, h = Math.round(w * video.videoHeight / video.videoWidth);
-      canvas.width = w; canvas.height = h; g.drawImage(video, 0, 0, w, h);
-      const code = jsQR(g.getImageData(0, 0, w, h).data, w, h);
-      if (code && code.data.startsWith('ALONS-')) { run(then)(code.data); setTimeout(() => { if (mine === screen) loop(); }, 3000); return; }
-    }
-    setTimeout(loop, 160);
-  };
-  loop();
-}
-
 /* ---------- التعرف على الوجه ---------- */
 let faceReady = null;
 function loadFace() {
@@ -139,25 +120,26 @@ async function liveFace(video, say, mine) {
   }
   return null;
 }
-async function faceScan(then, useCard) {
+async function faceScan(then) {
   show(`${back('انظر إلى الكاميرا')}<div class="cam"><video playsinline muted></video></div><h2 class="center" id="say">جارٍ التجهيز…</h2>
-  <div class="row" style="justify-content:center"><button class="btn ghost" id="card">استخدم البطاقة</button></div>`);
+  <div class="row" style="justify-content:center"><button class="btn ghost" id="again" hidden>أعد المحاولة</button></div>`);
   wireBack();
   const mine = screen, video = $('video'), say = t => { const el = $('#say'); if (el && mine === screen) el.textContent = t; };
-  $('#card').onclick = () => useCard();
+  const fail = t => { say(t); if (mine === screen) $('#again').hidden = false; };
+  $('#again').onclick = () => faceScan(then);
   try {
     if (!await openCamera(video)) return;
     await loadFace();
     const d = await liveFace(video, say, mine);
     if (mine !== screen) return;
-    if (!d) return say('لم يكتمل التحقق. ارجع وحاول مرة أخرى أو استخدم البطاقة.');
+    if (!d) return fail('لم يكتمل التحقق.');
     say('جارٍ التعرف…');
     const info = await api('face', { descriptor: d });
     if (mine === screen) await then(info);
   } catch (e) {
     if (mine !== screen) return;
     if (e.code === 'DEVICE') return handle(e);
-    say(e.message && /[\u0600-\u06FF]/.test(e.message) ? e.message : 'تعذر تشغيل التعرف على الوجه. استخدم البطاقة.');
+    fail(e.message && /[\u0600-\u06FF]/.test(e.message) ? e.message : 'تعذر تشغيل التعرف على الوجه. راجع الإدارة.');
   }
 }
 async function enrollFace(d, emp) {
@@ -184,10 +166,6 @@ async function enrollFace(d, emp) {
 }
 
 /* ---------- التحضير ---------- */
-async function punchScreen(token) {
-  const info = await api('scan', { token });
-  actions({ token }, info);
-}
 function actions(who, info, fixedRole) {
   const rec = info.role === 'reception';
   let buttons = '';
@@ -196,14 +174,14 @@ function actions(who, info, fixedRole) {
     if (info.role !== 'temp') buttons += `<button class="btn ghost" id="cover">أحضّر بدلاً عن زميل</button>
       <button class="btn ghost" data-extra="reception">استقبال إضافي (موسم)</button>${info.role === 'field' ? '<button class="btn ghost" data-extra="field">ميداني إضافي (موسم)</button>' : ''}`;
   } else if (info.state === 'in') {
-    buttons = `<button class="btn ghost" data-k="break">خروج مؤقت</button><button class="btn" data-k="out">انصراف نهائي</button>`;
+    buttons = `<button class="btn ghost" data-k="break">خروج مؤقت</button><button class="btn" data-k="out">انصراف نهائي</button>${info.role !== 'temp' ? '<button class="btn gold" id="also">أغطي معها عن زميل</button>' : ''}`;
   } else {
     buttons = `<button class="btn gold" data-k="back">عدت من الخروج المؤقت</button><button class="btn ghost" data-k="out">لن أعود · انصراف نهائي</button>`;
   }
   const state = info.state === 'in' ? `حاضر منذ ${info.since}` : info.state === 'break' ? 'في خروج مؤقت' : 'لم تسجل حضورك';
   const busyNote = info.receptionBusy && info.state === 'out' && rec ? `<p class="center bad">الاستقبال مسجل الآن لـ ${esc(info.receptionBusy)}</p>` : '';
   show(`${back(esc(info.name))}<div class="cam" style="max-width:220px"><video playsinline muted></video></div>
-  <p class="center muted">${esc(info.roleName)} · ${state}</p>${busyNote}<div class="stack narrow" id="box">${buttons}</div>`, 30);
+  <p class="center muted">${esc(info.roleName)} · ${state}${info.also && info.also.length ? ' · تغطي أيضاً عن ' + esc(info.also.join('، ')) : ''}</p>${busyNote}<div class="stack narrow" id="box">${buttons}</div>`, 30);
   wireBack();
   openCamera($('video')).catch(() => {});
   const send = async (data) => {
@@ -216,6 +194,10 @@ function actions(who, info, fixedRole) {
   };
   on('[data-k]', el => send({ kind: el.dataset.k, role: fixedRole }));
   on('[data-extra]', el => askPin('تأكيد الإدارة للموظف الإضافي', adminPin => send({ kind: 'in', mode: 'extra', role: el.dataset.extra, adminPin })));
+  on('#also', () => {
+    $('#box').innerHTML = '<h2 class="center">تغطي معها عن من؟</h2>' + info.colleagues.map(c => `<button class="btn ghost" data-m="${esc(c.id)}">${esc(c.name)} · ${c.roleName}</button>`).join('');
+    on('[data-m]', el => send({ kind: 'cover', coverFor: el.dataset.m }));
+  });
   on('#cover', () => {
     $('#box').innerHTML = '<h2 class="center">بدلاً عن من؟</h2>' + info.colleagues.map(c => `<button class="btn ghost" data-c="${esc(c.id)}">${esc(c.name)} · ${c.roleName}</button>`).join('');
     on('[data-c]', el => send({ kind: 'in', mode: 'cover', coverFor: el.dataset.c }));
@@ -226,7 +208,7 @@ function askPin(text, then) {
   $('#pf').onsubmit = e => { e.preventDefault(); run(then)($('#ap').value); };
 }
 function done(r) {
-  const word = { in: 'سُجل حضورك', out: 'سُجل انصرافك', break: 'سُجل خروجك المؤقت', back: 'أهلاً بعودتك' }[r.kind];
+  const word = { in: 'سُجل حضورك', out: 'سُجل انصرافك', break: 'سُجل خروجك المؤقت', back: 'أهلاً بعودتك', cover: 'سُجلت تغطيتك' }[r.kind];
   show(`<div class="done"><div class="mark">✓</div><h1>${word}</h1><p>${esc(r.name)}</p><div class="clock">${r.time}</div></div>`, 4);
   view.onpointerdown = home;
 }
@@ -263,17 +245,8 @@ function dayTable(days) {
   ${days.map(d => `<tr><td>${d.date}</td><td>${d.in}</td><td>${d.out || '—'}</td><td dir="ltr">${esc(d.breaks)}</td><td>${hrs(d.hours)}</td>
   <td class="${d.lateCounted ? 'bad' : ''}">${d.late ? d.late + ' د' : ''}</td><td>${[d.coverFor ? 'بدل ' + esc(d.coverFor) : '', d.extra ? 'إضافي' : '', d.closeCredit ? 'احتسب حتى 1:00' : '', d.open ? 'جارٍ' : '', esc(d.flag)].filter(Boolean).join(' · ')}</td></tr>`).join('') || '<tr><td colspan="7">لا يوجد حضور في هذه الفترة</td></tr>'}</table></div>`;
 }
-async function statement(who, pin, period) {
-  let s;
-  try { s = await api('statement', { ...who, pin, period }); }
-  catch (e) {
-    if (e.code !== 'PIN' && e.code !== 'NEWPIN') throw e;
-    show(`${back('كشفي الخاص')}<form class="card stack narrow" id="f"><h2>${e.message}</h2>${e.code === 'NEWPIN' ? '<p class="muted">ستحتاجه كل مرة تفتح فيها كشفك</p>' : ''}
-    <input id="p" type="password" inputmode="numeric" maxlength="4" pattern="\\d{4}" autocomplete="off" required><button class="btn">عرض الكشف</button></form>`);
-    wireBack(); $('#p').focus();
-    $('#f').onsubmit = ev => { ev.preventDefault(); run(statement)(who, $('#p').value); };
-    return;
-  }
+async function statement(who, period) {
+  const s = await api('statement', { ...who, period });
   const r = s.row;
   const bal = r ? r.hours - (s.ended ? r.required : r.requiredToDate) : 0;
   show(`${back(esc(s.name))}<div class="row"><select id="per" style="max-width:240px">${s.periods.map(k => `<option value="${k}" ${k === s.period ? 'selected' : ''}>${title(k)}</option>`).join('')}</select>
@@ -281,11 +254,12 @@ async function statement(who, pin, period) {
   ${r ? `<div class="stats"><div class="stat"><b>${hrs(r.hours)}</b><span>ساعاتك</span></div><div class="stat"><b>${hrs(r.required)}</b><span>المطلوب للفترة</span></div>
   <div class="stat"><b class="${bal < 0 ? 'bad' : 'good'}">${bal > 0 ? '+' : ''}${hrs(bal)}</b><span>${s.ended ? 'الرصيد' : 'رصيدك حتى أمس'}</span></div>
   <div class="stat"><b>${r.attendDays}</b><span>أيام الحضور</span></div><div class="stat"><b>${r.lateMin}</b><span>دقائق التأخير</span></div>
+  ${r.covers && r.covers.length ? `<div class="stat"><b>${num(r.bonus)}</b><span>حافز التغطية (${r.covers.length})</span></div>` : ''}
   ${s.ended && !r.missingSalary ? `<div class="stat"><b>${num(r.total)}</b><span>${s.approved ? 'المستحق المعتمد' : 'المستحق قبل الاعتماد'}</span></div>` : ''}</div>
   ${dayTable(r.days)}${r.adjustments.length ? `<div class="scroll"><table><tr><th>التاريخ</th><th>النوع</th><th>الساعات</th><th>السبب</th></tr>${r.adjustments.map(a => `<tr><td>${a.date}</td><td>${a.type}</td><td>${a.hours}</td><td>${esc(a.note)}</td></tr>`).join('')}</table></div>` : ''}`
     : '<p class="muted center">لا توجد بيانات لهذه الفترة</p>'}`, 90);
   wireBack();
-  $('#per').onchange = e => run(statement)(who, pin, e.target.value);
+  $('#per').onchange = e => run(statement)(who, e.target.value);
 }
 
 /* ---------- الإدارة ---------- */
@@ -300,12 +274,12 @@ async function admin(tab, period) {
   const opts = (list, sel) => list.map(([v, t]) => `<option value="${esc(v)}" ${String(v) === String(sel) ? 'selected' : ''}>${esc(t)}</option>`).join('');
   const tabs = [['emps', 'الموظفون'], ['pay', 'الرواتب'], ['log', 'السجل'], ['adj', 'إجازات وساعات'], ['board', 'التميز'], ['set', 'الإعدادات']];
   let body = '';
-  if (tab === 'emps') body = `<div class="row"><button class="btn" data-edit="">موظف جديد</button><button class="btn ghost" id="cards">طباعة البطاقات</button></div>
+  if (tab === 'emps') body = `<div class="row"><button class="btn" data-edit="">موظف جديد</button></div>
     <div class="scroll"><table><tr><th>الاسم</th><th>الوظيفة</th><th>الراتب</th><th>الحالة</th><th>الوجه</th><th></th></tr>${d.employees.map(e => `<tr><td>${esc(e.name)}</td><td>${ROLES[e.role]}</td>
     <td>${e.salary ? num(e.salary) : e.role === 'temp' ? '—' : e.role === 'admin' ? num(e.hourRate) + ' /ساعة' : '<span class="bad">لم يُدخل</span>'}</td><td>${e.active ? 'على رأس العمل' : 'موقوف'}</td><td>${e.hasFace ? '✓' : '—'}</td>
     <td><button class="btn ghost sm" data-edit="${esc(e.id)}">تعديل</button></td></tr>`).join('')}</table></div>`;
-  if (tab === 'pay') body = `<div class="scroll"><table><tr><th>الموظف</th><th>الساعات</th><th>المطلوب</th><th>الأساسي</th><th>الإضافي</th><th>الخصم</th><th>الصافي</th></tr>
-    ${d.rows.map(r => `<tr><td>${esc(r.name)} ${r.missingSalary ? '<span class="bad">(بلا راتب)</span>' : ''}</td><td>${hrs(r.hours)}</td><td>${hrs(r.required)}</td><td>${num(r.base)}</td><td class="good">${num(r.overtime)}</td><td class="bad">${num(r.deduction)}</td><td><b>${num(r.total)}</b></td></tr>`).join('')}</table></div>
+  if (tab === 'pay') body = `<div class="scroll"><table><tr><th>الموظف</th><th>الساعات</th><th>المطلوب</th><th>الأساسي</th><th>الإضافي</th><th>الخصم</th><th>الحافز</th><th>الصافي</th></tr>
+    ${d.rows.map(r => `<tr><td>${esc(r.name)} ${r.missingSalary ? '<span class="bad">(بلا راتب)</span>' : ''}</td><td>${hrs(r.hours)}</td><td>${hrs(r.required)}</td><td>${num(r.base)}</td><td class="good">${num(r.overtime)}</td><td class="bad">${num(r.deduction)}</td><td class="good">${num(r.bonus)}</td><td><b>${num(r.total)}</b></td></tr>`).join('')}</table></div>
     <p class="muted">${d.approved ? 'هذه الفترة معتمدة. القيم المعتمدة محفوظة في الشيت.' : 'أثناء الفترة: الإضافي والخصم محسوبان حتى أمس. الاعتماد بعد يوم 27.'}</p>${d.approved ? '' : '<button class="btn gold" id="appr">اعتماد رواتب الفترة</button>'}`;
   if (tab === 'log') { const all = d.rows.flatMap(r => r.days.map(x => ({ ...x, name: r.name }))).sort((a, b) => (b.date + b.in).localeCompare(a.date + a.in));
     body = `<button class="btn" data-ses="">إضافة سجل</button><div class="scroll"><table><tr><th>اليوم</th><th>الاسم</th><th>الحضور</th><th>الانصراف</th><th>خروج مؤقت</th><th>مراجعة</th><th></th></tr>${all.map(x => `<tr><td>${x.date}</td><td>${esc(x.name)}</td><td>${x.in}</td><td>${x.out || '—'}</td><td dir="ltr">${esc(x.breaks)}</td><td class="bad">${esc(x.flag)}</td><td><button class="btn ghost sm" data-ses="${esc(x.id)}">تعديل</button></td></tr>`).join('')}</table></div>`; }
@@ -328,7 +302,6 @@ async function admin(tab, period) {
   on('[data-tab]', el => admin(el.dataset.tab, d.period));
   on('[data-edit]', el => editEmployee(d, d.employees.find(e => e.id === el.dataset.edit)));
   on('[data-ses]', el => { const x = d.rows.flatMap(r => r.days).find(y => y.id === el.dataset.ses); editSession(d, x); });
-  on('#cards', () => printCards(d.employees.filter(e => e.active && e.token && e.role !== 'temp')));
   on('#appr', async () => { if (!confirm('اعتماد رواتب ' + title(d.period) + '؟')) return; await api('approve', { period: d.period }); toast('تم الاعتماد'); await admin('pay', d.period); });
   if (tab === 'adj') $('#af').onsubmit = e => { e.preventDefault(); run(async () => { await api('adjust', { empId: $('#e').value, type: $('#ty').value, date: $('#dt').value, hours: $('#h').value, note: $('#nt').value }); toast('تم الحفظ'); await admin('adj', d.period); })(); };
   if (tab === 'set') $('#sf').onsubmit = e => { e.preventDefault(); run(async () => { await api('saveSettings', { settings: Object.fromEntries(new FormData(e.target)) }); toast('تم الحفظ'); await admin('set', d.period); })(); };
@@ -343,13 +316,10 @@ function editEmployee(d, e) {
   <label>أجر الساعة (إداري)<input id="hourRate" type="number" value="${v.hourRate}"></label><label>احتساب 12–1 عند الانصراف${sel('closeCredit', [['1', 'نعم'], ['', 'لا']], v.closeCredit ? '1' : '')}</label>
   <label>الحالة${sel('active', [['1', 'على رأس العمل'], ['', 'موقوف / انتهى عمله']], v.active ? '1' : '')}</label><label>تاريخ البدء<input id="start" type="date" value="${v.start}"></label>
   <label>تاريخ الانتهاء<input id="end" type="date" value="${v.end}"></label></div><button class="btn">حفظ</button></form>
-  ${e && e.role !== 'temp' ? `<div class="row"><button class="btn gold" id="face">${e.hasFace ? 'إعادة تسجيل بصمة الوجه' : 'تسجيل بصمة الوجه'}</button>${e.hasFace ? '<button class="btn ghost" id="noface">حذف البصمة</button>' : ''}</div>` : ''}
-  ${e && e.token ? '<div class="row"><button class="btn ghost" id="card">طباعة بطاقته</button><button class="btn ghost" data-new="token">بطاقة جديدة (إلغاء القديمة)</button><button class="btn ghost" data-new="pin">تصفير رمز الكشف</button></div>' : ''}`, 600);
+  ${e && e.role !== 'temp' ? `<div class="row"><button class="btn gold" id="face">${e.hasFace ? 'إعادة تسجيل بصمة الوجه' : 'تسجيل بصمة الوجه'}</button>${e.hasFace ? '<button class="btn ghost" id="noface">حذف البصمة</button>' : ''}</div>` : ''}`, 600);
   on('[data-home]', () => admin('emps', d.period));
-  on('#card', () => printCards([e]));
   on('#face', () => enrollFace(d, e));
   on('#noface', async () => { if (!confirm('حذف بصمة الوجه؟')) return; await api('enrollFace', { id: e.id, samples: [] }); await admin('emps', d.period); });
-  on('[data-new]', async el => { if (!confirm(el.textContent + '؟')) return; await api('newCard', { id: e.id, what: el.dataset.new }); toast('تم'); await admin('emps', d.period); });
   $('#f').onsubmit = ev => {
     ev.preventDefault();
     const emp = { id: v.id };
@@ -371,11 +341,5 @@ function editSession(d, x) {
     if (!x) { const o = $('#e').selectedOptions[0]; session.empId = o.value; session.role = o.dataset.r; session.date = $('#dt').value; }
     run(async () => { await api('saveSession', { session }); toast('تم الحفظ'); await admin('log', d.period); })();
   };
-}
-function printCards(list) {
-  const logo = new URL('logo.png', location.href).href;
-  $('#print').innerHTML = list.map(e => { const q = qrcode(0, 'M'); q.addData(e.token); q.make();
-    return `<div class="idcard"><img class="l" src="${logo}">${q.createSvgTag({ cellSize: 4, margin: 0, scalable: true })}<div><b>${esc(e.name)}</b><br><small>${ROLES[e.role]}</small></div></div>`; }).join('');
-  setTimeout(() => window.print(), 300);
 }
 home();
